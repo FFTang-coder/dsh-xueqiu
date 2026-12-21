@@ -3,7 +3,10 @@ return {
   apply(ctx) {
     const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
     const BASE = 'https://stock.xueqiu.com'
-    const SITE = 'https://www.xueqiu.com'
+    // 网页类 JSON 接口域名：www.xueqiu.com 现被腾讯 EdgeOne 交互式人机验证（滑块）拦截。
+    // 同一批路径在雪球官方 JSON 网关 api.xueqiu.com 上仍正常返回（2026-12-21 实测：快讯、
+    // 搜索、搜索联想、热门用户、用户时间线均 200 JSON）。改走 api 域，不触碰验证码页。
+    const SITE = 'https://api.xueqiu.com'
     // 跨平台：Windows 上 DSH shell 层是 PowerShell（pwsh -Command），单引号字面量语义与 POSIX 一致；
     // 但 PS 5.1 里 curl 是 Invoke-WebRequest 的别名 → 显式 curl.exe（Win10+ 自带）；
     // /dev/null 在 Windows 不存在 → NUL。Cookie 值里的引号（正常不会有）剥除以防注入。
@@ -305,6 +308,8 @@ return {
       if (!data || !data.error_code || data.error_code === 0) return null
       const code = String(data.error_code)
       const desc = String(data.error_description || '')
+      // api.xueqiu.com 的快讯/搜索接口对匿名请求返回 10022「用户未登录」：需登录而非重试
+      if (code === '10022') return { kind: 'login_required', code: code, desc: '该网页接口需要登录雪球后使用（请在插件面板右上角「登录」粘贴浏览器 Cookie）', retryable: false }
       if (code === '400016') return { kind: 'cookie_expired', code: code, desc: desc || 'Cookie 失效', retryable: true }
       if (/频繁|频率|too many|429/i.test(desc) || code === '400017') return { kind: 'rate_limited', code: code, desc: desc || '请求过于频繁', retryable: true }
       return { kind: 'api', code: code, desc: desc || ('雪球错误 ' + code), retryable: false }
@@ -325,6 +330,18 @@ return {
           if (!text) return { kind: 'empty', message: '雪球返回空响应（可能被风控）', retryable: true }
           let data
           try { data = JSON.parse(text) } catch (e) {
+            // api.xueqiu.com 对匿名请求的快讯/搜索接口返回 Tengine 405 HTML（需登录），
+            // 不是 WAF 挑战页，重新播种无用，直接提示登录。
+            if (/<title>\s*405\s*<\/title>/i.test(text)) {
+              return { kind: 'login_required', message: '该网页接口需要登录雪球后使用（请在插件面板右上角「登录」粘贴浏览器 Cookie）', retryable: false }
+            }
+            // 腾讯 EdgeOne 交互式人机验证页（www.xueqiu.com 的搜索/快讯/热议等网页接口）：
+            // 这是滑块/点选验证，不是 cookie 缺失的 JS 挑战页——重新播种既拿不到 token，
+            // 还会清掉内存里仍可用于行情域(stock.xueqiu.com)的匿名 cookie。必须失败即停，
+            // 不重试、不重播种、不降级匿名，由调用方按接口隔离展示提示。
+            if (/TencentEOCaptchaWidget|t\.captcha\.qq\.com|\/TEOCaptchaWidget\.js|Protected by Tencent Cloud EdgeOne|Security Verification<\/title>/i.test(text)) {
+              return { kind: 'waf', message: '雪球网页接口要求人机安全验证（腾讯 EdgeOne 挑战页），快讯、搜索等网页数据暂时不可用；行情、自选与 K 线不受影响，请稍后再试', retryable: false }
+            }
             // 返回 HTML 而非 JSON = 阿里云 WAF 挑战页（多为 cookie 未播种/失效时被拦），
             // 重新播种 cookie 可恢复，标记为可重试而非致命 parse 错误
             if (/(<!DOCTYPE|<html[\s>]|<script[\s>]|<!--)/i.test(text.slice(0, 512))) {
@@ -1150,15 +1167,30 @@ return {
           kind: 'prefix',
           path: '/xq-rpc',
           handler: async function (req, res) {
-            // 同源栅栏：Host 头必须是回环，Origin 必须存在且同源（防 DNS rebinding/CSRF/无 Origin 的跨进程直调）
+            // 同源栅栏：Host 与 Origin 的主机名都必须是回环地址。
+            // 防 DNS rebinding / CSRF / 无 Origin 的跨进程直调，但允许 localhost↔127.0.0.1
+            // 与端口不一致（GUI 端口会随启动变化，旧标签页/代理改写 Host 时仍应放行）。
+            function loopbackHost(value) {
+              let s = String(value || '').trim().toLowerCase()
+              s = s.replace(/^https?:\/\//, '')                       // Origin 带协议，Host 不带
+              s = s.replace(/^(.*[^:]):\d+$/, '$1')                   // 去端口，裸 '::1' 不误剥
+              if (s.charAt(0) === '[' && s.charAt(s.length - 1) === ']') s = s.slice(1, -1)
+              return s === '127.0.0.1' || s === 'localhost' || s === '::1' || s === '[::1]'
+            }
             const hostHeader = String(req.headers.host || '')
             const origin = req.headers.origin ? String(req.headers.origin) : ''
-            // 端口剥离：要求冒号前存在非冒号字符——裸 IPv6 '::1' 不会被误剥末尾 ':1'（曾致白名单死代码）
-            const hostAuth = hostHeader.replace(/^(.*[^:]):\d+$/, '$1')
-            const loopback = hostAuth === '127.0.0.1' || hostAuth === 'localhost' || hostAuth === '[::1]' || hostAuth === '::1'
-            if (!loopback) { res.writeHead(403); res.end('forbidden'); return }
+            // 桌面端（dsh-app://app）经 Electron 协议代理转发时，代理会删除 Origin 头并
+            // 附上 Host 签发的桌面会话 cookie；这类请求只可能来自本机回环。
+            //   旧版桌面（≤0.2.x）：dsh-auth-<token>
+            //   新版桌面（0.3.0 起）：dsh-desktop-session=<43 字符 base64url secret>
+            // 两种名字都要接受；Host 自身用 timingSafeEqual 校验该 secret，插件这里只做
+            // "请求确实经由桌面协议代理带上了会话凭据" 的判定，不承担鉴权。
+            // 无 Origin 的裸调（curl/本机进程）没有该 cookie，仍按原规则拒绝。
+            const cookieHeader = String(req.headers.cookie || '')
+            const hasDshSession = /(?:^|;\s*)(?:dsh-auth-[A-Za-z0-9_-]+|dsh-desktop-session)=[^;]+/.test(cookieHeader)
+            const desktopProxy = !req.headers.origin && loopbackHost(hostHeader) && hasDshSession
             // 浏览器对（哪怕同源的）POST fetch 必带 Origin；无 Origin 一律拒绝（curl/本机进程裸调）
-            if (!origin || (origin !== 'http://' + hostHeader && origin !== 'https://' + hostHeader)) {
+            if (!loopbackHost(hostHeader) || (!loopbackHost(origin) && origin !== 'dsh-app://app' && !desktopProxy)) {
               res.writeHead(403); res.end('forbidden'); return
             }
             const chunks = []

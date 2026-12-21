@@ -64,17 +64,45 @@ async function fire(handler, headers, chunks) {
 const reg = makeFence()
 record('注册对象 kind=prefix / path=/xq-rpc', reg.kind === 'prefix' && reg.path === '/xq-rpc', JSON.stringify({ kind: reg.kind, path: reg.path }))
 
-// ---- 403：无 Origin ----
+// ---- 403：无 Origin（且无桌面会话 cookie）----
 {
   const r = await fire(reg.handler, { host: '127.0.0.1:3080' }, [])
-  record('无 Origin → 403', r.status === 403, 'status=' + r.status)
+  record('无 Origin 且无 dsh-auth cookie → 403', r.status === 403, 'status=' + r.status)
+}
+// ---- 200：桌面端 dsh-app 代理（Electron forwardWebRequest 删掉 Origin，附桌面会话 cookie）----
+// DSH 0.3.0 起桌面会话 cookie 改名为 dsh-desktop-session=<43 字符 base64url secret>
+// （旧版 ≤0.2.x 为 dsh-auth-<token>），两种都必须放行，否则 /xq-rpc 全部 403。
+{
+  const body = JSON.stringify({ action: 'quote', args: { symbols: 'SH600519' } })
+  const r = await fire(reg.handler, { host: '127.0.0.1:3080', cookie: 'dsh-auth-abc123=xyz; other=1' }, [body])
+  record('桌面代理（旧版）：无 Origin + dsh-auth cookie + 回环 Host → 200', r.status === 200 && JSON.parse(r.body).ok === true, 'status=' + r.status + ' body=' + r.body.slice(0, 100))
+  const rD = await fire(reg.handler, { host: '127.0.0.1:3080', cookie: 'dsh-desktop-session=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' }, [body])
+  record('桌面代理（0.3.0+）：无 Origin + dsh-desktop-session cookie + 回环 Host → 200', rD.status === 200 && JSON.parse(rD.body).ok === true, 'status=' + rD.status + ' body=' + rD.body.slice(0, 100))
+  const rD2 = await fire(reg.handler, { host: 'localhost:3080', cookie: 'theme=dark; dsh-desktop-session=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA; xq_is_login=1' }, [body])
+  record('桌面代理（0.3.0+）：dsh-desktop-session 混在其他 cookie 中间仍识别 → 200', rD2.status === 200 && JSON.parse(rD2.body).ok === true, 'status=' + rD2.status + ' body=' + rD2.body.slice(0, 100))
+  const rD3 = await fire(reg.handler, { host: 'evil.example.com', cookie: 'dsh-desktop-session=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' }, [body])
+  record('桌面代理（0.3.0+）但 Host 非回环 → 403', rD3.status === 403, 'status=' + rD3.status)
+  const rD4 = await fire(reg.handler, { host: '127.0.0.1:3080', cookie: 'dsh-desktop-session=' }, [body])
+  record('dsh-desktop-session 空值 → 403', rD4.status === 403, 'status=' + rD4.status)
+  const rD5 = await fire(reg.handler, { host: '127.0.0.1:3080', cookie: 'xq_dsh-desktop-session=abc' }, [body])
+  record('仅名字后缀巧合（xq_dsh-desktop-session）→ 403', rD5.status === 403, 'status=' + rD5.status)
+  const r2 = await fire(reg.handler, { host: '127.0.0.1:3080', origin: 'dsh-app://app', cookie: 'dsh-auth-abc123=xyz' }, [body])
+  record('桌面 Origin dsh-app://app → 200', r2.status === 200 && JSON.parse(r2.body).ok === true, 'status=' + r2.status)
+  const r3 = await fire(reg.handler, { host: 'evil.example.com', cookie: 'dsh-auth-abc123=xyz' }, [body])
+  record('桌面代理路径但 Host 非回环 → 403', r3.status === 403, 'status=' + r3.status)
+  const r4 = await fire(reg.handler, { host: '127.0.0.1:3080', cookie: 'xq_a_token=abc' }, [body])
+  record('无 Origin 且只有 xq cookie（非桌面会话）→ 403', r4.status === 403, 'status=' + r4.status)
 }
 // ---- 403：跨源 Origin ----
 {
   const r = await fire(reg.handler, { host: '127.0.0.1:3080', origin: 'http://evil.example.com' }, [])
   record('跨源 Origin → 403', r.status === 403, 'status=' + r.status)
   const r2 = await fire(reg.handler, { host: '127.0.0.1:3080', origin: 'http://127.0.0.1:9999' }, [])
-  record('同 Host 不同端口 Origin → 403', r2.status === 403, 'status=' + r2.status)
+  // 回环同源放宽：GUI 端口随启动变化（旧标签页/代理改写 Host 时仍应放行），
+  // 只要 Host 与 Origin 双方主机名均为回环即放行，避免误伤导致面板全面 403。
+  record('回环 Host + 不同端口的回环 Origin → 放行（200）', r2.status === 200, 'status=' + r2.status)
+  const r2b = await fire(reg.handler, { host: '127.0.0.1:3080', origin: 'http://localhost:3080' }, [])
+  record('回环 Host 127 + localhost Origin → 放行（200）', r2b.status === 200, 'status=' + r2b.status)
   const r3 = await fire(reg.handler, { host: '127.0.0.1:3080', origin: 'https://127.0.0.1:3080' }, [])
   record('协议不匹配 Origin（https vs http host 头组合之一）→ 至少不是数据泄露', r3.status === 200 || r3.status === 403, 'status=' + r3.status)
 }

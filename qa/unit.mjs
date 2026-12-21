@@ -109,6 +109,68 @@ console.log('== U1 调度与缓存 ==')
   ok(shell.calls.filter((c) => (c.cmd || '').includes('xueqiu.com/hq')).length >= 1, 'WAF 触发了 cookie 重播种')
 }
 {
+  // 腾讯 EdgeOne 交互式人机验证页（www.xueqiu.com 的搜索/快讯等）：不是 cookie 缺失，重播种无效。
+  // 必须失败即停：不重试、不触发播种，只提示该网页接口暂不可用，不影响行情域。
+  const EDGE = '<!DOCTYPE html><html><head><title>Security Verification</title><script src="https://captcha.eo.gtimg.com/TEOCaptchaWidget.js"></script></head><body><div id="TencentEOCaptchaWidget"></div></body></html>'
+  const { call, shell } = await fresh([{ match: 'livenews/list', body: EDGE }], { '.xueqiu-login.json': JSON.stringify({ cookie: 'xq_a_token=LOGIN_OK' }) })
+  await call('watchlist.get', {})
+  const seedsBefore = shell.calls.filter((c) => /xueqiu\.com\/hq|www\.xueqiu\.com\/$/.test(c.url)).length
+  const r = await call('news', { count: 20 })
+  ok(!r.ok && /\[waf\]/.test(r.error) && /人机安全验证/.test(r.error), 'EdgeOne 验证码页报 [waf] 且提示人机安全验证 [' + String(r.error || '').slice(0, 48) + ']')
+  ok(shell.calls.filter((c) => c.url.includes('livenews/list')).length === 1, 'EdgeOne 验证码页不重试（快讯上游请求=1）')
+  const seedsAfter = shell.calls.filter((c) => /xueqiu\.com\/hq|www\.xueqiu\.com\/$/.test(c.url)).length
+  ok(seedsAfter === seedsBefore, 'EdgeOne 验证码页不触发重播种（增量=' + (seedsAfter - seedsBefore) + '，期望 0）')
+}
+{
+  // 匿名用户：快讯被 EdgeOne 拦截后不得清掉仍有效的匿名 cookie，后续行情域请求照常带 cookie 成功
+  const EDGE = '<!DOCTYPE html><html><head><title>Security Verification</title><script src="https://captcha.eo.gtimg.com/TEOCaptchaWidget.js"></script></head></html>'
+  const { call, shell } = await fresh([
+    { match: 'livenews/list', body: EDGE },
+    { match: 'batch/quote', body: quoteBody('SH000001', 3000) },
+  ], { '.xueqiu-anon.json': JSON.stringify({ cookie: 'xq_a_token=ANON_OK', at: Date.now() }) })
+  const bad = await call('news', { count: 20 })
+  ok(!bad.ok && /人机安全验证/.test(bad.error), '匿名快讯遇 EdgeOne 报人机安全验证')
+  ok(shell.calls.filter((c) => /xueqiu\.com\/hq|www\.xueqiu\.com\/$/.test(c.url)).length === 0, '匿名快讯遇 EdgeOne 不重播种（种子请求=0）')
+  const q = await call('quote', { symbols: 'SH000001' })
+  ok(q.ok && q.data.list[0].current === 3000, '快讯失败后行情域请求仍成功')
+  const quoteCalls = shell.calls.filter((c) => c.url.includes('batch/quote'))
+  ok(quoteCalls.length === 1 && (quoteCalls[0].stdin || '').includes('xq_a_token=ANON_OK'), '有效匿名 cookie 未被清空（行情请求仍携带）')
+}
+{
+  // 绕开 www EdgeOne：网页类接口统一走 api.xueqiu.com 官方 JSON 网关
+  const { call, shell } = await fresh([{ match: 'livenews/list', body: JSON.stringify({ next_max_id: 2, items: [{ id: 1, text: '快讯测试', mark: 0, created_at: 1700000000000 }] }) }], { '.xueqiu-login.json': JSON.stringify({ cookie: 'xq_a_token=LOGIN_OK' }) })
+  await call('watchlist.get', {})
+  const r = await call('news', { count: 5 })
+  const c = shell.calls.find((x) => x.url.includes('livenews/list'))
+  ok(r.ok && r.data.items.length === 1 && r.data.items[0].text === '快讯测试', 'api.xueqiu.com 快讯 JSON 正常解析')
+  ok(!!c && c.url.startsWith('https://api.xueqiu.com/statuses/livenews/list.json?'), '快讯请求走 api.xueqiu.com（不访问 www 挑战页）')
+  ok(!!c && (c.stdin || '').includes('xq_a_token=LOGIN_OK'), 'api 网关请求携带登录 Cookie')
+}
+{
+  // 搜索联想同样走 api 网关
+  const { call, shell } = await fresh([{ match: 'suggest_stock', body: JSON.stringify({ code: 200, data: [{ code: 'SH600519', query: '贵州茅台', type: 1, stock_type: 11, label: '11' }] }) }], { '.xueqiu-login.json': JSON.stringify({ cookie: 'xq_a_token=LOGIN_OK' }) })
+  await call('watchlist.get', {})
+  const r = await call('search', { q: '茅台', count: 3 })
+  const c = shell.calls.find((x) => x.url.includes('suggest_stock'))
+  ok(r.ok && r.data.list[0].code === 'SH600519' && r.data.list[0].name === '贵州茅台', 'api.xueqiu.com 搜索联想 JSON 正常解析')
+  ok(!!c && c.url.startsWith('https://api.xueqiu.com/query/v1/suggest_stock.json?'), '搜索联想走 api.xueqiu.com')
+}
+{
+  // 匿名访问快讯：api 返回 10022 用户未登录 → login_required，不重试、不清匿名 cookie
+  const { call, shell } = await fresh([{ match: 'livenews/list', body: JSON.stringify({ error_description: '用户未登录', error_uri: '/statuses/livenews/list.json', error_code: '10022' }) }], { '.xueqiu-anon.json': JSON.stringify({ cookie: 'xq_a_token=ANON_OK', at: Date.now() }) })
+  const r = await call('news', { count: 5 })
+  ok(!r.ok && /\[login_required\]/.test(r.error) && /登录/.test(r.error), '匿名快讯 10022 报 login_required 并提示登录 [' + String(r.error || '').slice(0, 60) + ']')
+  ok(shell.calls.filter((c) => c.url.includes('livenews/list')).length === 1, 'login_required 不重试（上游请求=1）')
+}
+{
+  // 匿名访问搜索：api 返回 405 HTML → login_required（不当成 WAF 挑战反复重播种）
+  const HTML405 = '<!doctypehtml><html lang="zh-cn"><head><title>405</title></head><body>405 Not Allowed</body></html>'
+  const { call, shell } = await fresh([{ match: 'search/status', body: HTML405 }], { '.xueqiu-anon.json': JSON.stringify({ cookie: 'xq_a_token=ANON_OK', at: Date.now() }) })
+  const r = await call('searchPosts', { q: '茅台', count: 5 })
+  ok(!r.ok && /\[login_required\]/.test(r.error) && /登录/.test(r.error), '匿名搜索 405 报 login_required 并提示登录 [' + String(r.error || '').slice(0, 60) + ']')
+  ok(shell.calls.filter((c) => c.url.includes('search/status')).length === 1, '405 不触发 WAF 重试（上游请求=1）')
+}
+{
   // cookie 不进 argv：登录态请求的命令行不含 cookie 值，且使用 -H @- + spec.stdin
   const { call, shell } = await fresh([{ match: 'batch/quote', body: quoteBody('SH600519', 1) }], { '.xueqiu-login.json': JSON.stringify({ cookie: 'xq_a_token=SECRET_TOKEN_9f; u=42' }) })
   await call('watchlist.get', {})   // 触发 loadLogin 就绪（actQuote 不主动加载登录态）

@@ -42,8 +42,7 @@ return {
       '.xq-dock-body{height:52vh;max-height:80vh;overflow-y:auto;padding:8px 12px 10px;}\n' +
       '.xq-dock-resize{display:flex;align-items:center;justify-content:center;height:12px;cursor:ns-resize;user-select:none;border-top:1px solid var(--dsw-alias-border-l1);}\n' +
       '.xq-dock-resize span{display:block;width:36px;height:3px;border-radius:2px;background:var(--dsw-alias-border-l2);}\n' +
-      '.xq-badge{position:fixed;right:16px;bottom:64px;display:flex;flex-direction:column;align-items:stretch;gap:6px;padding:8px 12px;border-radius:14px;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);box-shadow:0 6px 24px rgba(0,0,0,.25);font-size:11.5px;line-height:1.4;color:var(--dsw-alias-label-primary);cursor:grab;user-select:none;pointer-events:auto;z-index:1200;}\n' +
-      '.xq-badge:active{cursor:grabbing;}\n' +
+      '.xq-badge{position:fixed;right:16px;bottom:64px;display:flex;flex-direction:column;align-items:stretch;gap:6px;padding:8px 12px;border-radius:14px;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);box-shadow:0 6px 24px rgba(0,0,0,.25);font-size:11.5px;line-height:1.4;color:var(--dsw-alias-label-primary);cursor:default;user-select:none;pointer-events:auto;z-index:1200;}\n' +
       '.xq-badge b{color:var(--dsw-alias-brand-primary);}\n' +
       '.xq-badge-val{font-weight:700;}\n' +
       '.xq-badge-hint{color:var(--dsw-alias-label-secondary);}\n' +
@@ -102,7 +101,11 @@ return {
       // 徽章区域模式：右下角宽度调节手柄（⤡），拖动横向改变宽度
       '.xq-badge-grip{position:absolute;right:2px;bottom:2px;width:16px;height:16px;cursor:ew-resize;display:flex;align-items:flex-end;justify-content:flex-end;color:var(--dsw-alias-label-secondary);font-size:9px;line-height:1;opacity:0;transition:opacity .15s;}\n' +
       '.xq-badge:hover .xq-badge-grip{opacity:.85;}\n' +
-      '.xq-badge-hd{display:flex;align-items:center;gap:8px;}\n' +
+      '.xq-badge-hd{display:flex;align-items:center;gap:8px;cursor:pointer;touch-action:none;}\n' +
+      '.xq-badge-hd:active{cursor:grabbing;}\n' +
+      '.xq-badge-menu{display:flex;flex-direction:column;gap:6px;cursor:default;}\n' +
+      '.xq-badge-open-btn{align-self:flex-start;font-size:11px;line-height:1.4;padding:3px 8px;border-radius:6px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);cursor:pointer;}\n' +
+      '.xq-badge-open-btn:hover{color:var(--dsw-alias-label-primary);border-color:var(--dsw-alias-brand-primary);}\n' +
       '.xq-wgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:3px 12px;padding:1px 8px 1px 0;}\n' +
       '.xq-witem{white-space:nowrap;display:flex;justify-content:space-between;gap:6px;}\n' +
       '.xq-witem .xq-badge-hint{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:0 1 auto;}\n' +
@@ -175,7 +178,7 @@ return {
       '.xq-ticker:hover{color:var(--dsw-alias-label-primary);}\n' +
       '.xq-tick{display:inline-flex;gap:5px;align-items:baseline;}\n' +
       '.xq-tick-name{color:var(--dsw-alias-label-secondary);}\n' +
-      '.xq-tick-cur{font-weight:600;}\n' +
+      '.xq-tick-pct{font-weight:600;}\n' +
       '.xq-caret{font-size:11px;color:var(--dsw-alias-label-secondary);flex-shrink:0;}\n' +
       '.xq-loading{font-size:12px;color:var(--dsw-alias-label-secondary);padding:12px 0;text-align:center;}\n' +
       // 账号登录（可选）：粘贴浏览器 Cookie 启用云端自选股
@@ -280,6 +283,11 @@ return {
       const n = Number(v)
       if (!isFinite(n)) return '--'
       return (n >= 0 ? '+' : '') + n.toFixed(2) + '%'
+    }
+    // 精简指数名：输入框下方指数条与浮窗只显示常用简称
+    function shortIndexName(symbol, fallback) {
+      const m = { SH000001: '上证', SZ399001: '深证', SZ399006: '创业', SH000688: '科创50' }
+      return Object.prototype.hasOwnProperty.call(m, symbol) ? m[symbol] : (fallback || symbol)
     }
     function fmtBig(v) {
       if (v === null || v === undefined) return '--'
@@ -1043,33 +1051,45 @@ return {
 
     // 热榜/快讯域：热榜列表 + 市场切换（hotSeq 竞态守卫）+ 快讯时间轴与翻页。
     function useHotNewsData(opts) {
-      const setErr = opts.setErr
       const [hot, setHot] = React.useState([])
       const [hotMarket, setHotMarket] = React.useState('cn')
+      const [hotErr, setHotErr] = React.useState('')
+      const [newsErr, setNewsErr] = React.useState('')
       // 竞态防护：热榜响应序号（旧响应到达时序号已过期则丢弃，防慢请求覆盖新结果）
       const hotSeq = React.useRef(0)
+      const newsSeq = React.useRef(0)
       // 轮询闭包读当前市场（interval 闭包不随状态更新，直接捕获 state 会拿到 stale 值）
       const hotMarketRef = React.useRef(hotMarket)
       hotMarketRef.current = hotMarket
       const [news, setNews] = React.useState([])
       const [newsMore, setNewsMore] = React.useState(false)   // 翻页加载中
       const [newsNoMore, setNewsNoMore] = React.useState(false) // 已到最旧
+      // 热榜(stock.xueqiu.com)与快讯(www.xueqiu.com)来自不同上游域，必须分开容错：
+      // 旧实现用 Promise.all 一损俱损，且失败写入全局 err——快讯被 EdgeOne 人机验证拦截时
+      // 会连带丢弃热榜、并在行情页顶部报 [waf]。现在各自独立落地，错误只留在所属 tab 内。
       function refreshContent() {
-        const my = ++hotSeq.current
         const market = hotMarketRef.current   // 读当前市场（轮询闭包防 stale）
-        Promise.all([
-          call('hot', { market: market, size: 10 }),
-          call('news', { count: 20 })
-        ]).then(function (res) {
-          if (hotSeq.current !== my) return   // 期间用户切了市场/触发过手动刷新：丢弃旧响应
-          setHot((res[0] && res[0].list) || [])
-          setNews((res[1] && res[1].items) || [])
+        const myHot = ++hotSeq.current
+        const myNews = ++newsSeq.current
+        const pHot = call('hot', { market: market, size: 10 }).then(function (data) {
+          if (hotSeq.current !== myHot) return   // 期间用户切了市场/触发过手动刷新：丢弃旧响应
+          setHot((data && data.list) || [])
+          setHotErr('')
+        }).catch(function (e) {
+          if (hotSeq.current !== myHot) return
+          setHotErr(String((e && e.message) || e))
+        })
+        const pNews = call('news', { count: 20 }).then(function (res) {
+          if (newsSeq.current !== myNews) return
+          setNews((res && res.items) || [])
           setNewsMore(false)
           setNewsNoMore(false)
-          setErr('')
+          setNewsErr('')
         }).catch(function (e) {
-          setErr(String((e && e.message) || e))
+          if (newsSeq.current !== myNews) return
+          setNewsErr(String((e && e.message) || e))   // 保留已有快讯，仅提示本次刷新失败
         })
+        return Promise.all([pHot, pNews]).then(function () {})
       }
       // 市场切换：立即更新选中态并单独拉取（不等下一轮轮询）；同样受 hotSeq 守护
       function pickHotMarket(m) {
@@ -1078,9 +1098,10 @@ return {
         call('hot', { market: m, size: 10 }).then(function (data) {
           if (hotSeq.current !== my) return   // 快速连点：只认最后一次
           setHot((data && data.list) || [])
+          setHotErr('')
         }).catch(function (e) {
           if (hotSeq.current !== my) return
-          setErr(String((e && e.message) || e))
+          setHotErr(String((e && e.message) || e))
         })
       }
       // 快讯翻页：max_id = 当前最旧一条 id，返回严格更早的记录
@@ -1101,9 +1122,9 @@ return {
         })
       }
       return {
-        hot: hot, hotMarket: hotMarket, pickHotMarket: pickHotMarket,
+        hot: hot, hotErr: hotErr, hotMarket: hotMarket, pickHotMarket: pickHotMarket,
         news: news, newsMore: newsMore, newsNoMore: newsNoMore,
-        refreshContent: refreshContent, loadMoreNews: loadMoreNews
+        refreshContent: refreshContent, loadMoreNews: loadMoreNews, newsErr: newsErr
       }
     }
 
@@ -1470,6 +1491,7 @@ return {
             onClick: function () { props.onPickMarket(m[0]) }
           }, m[1])
         })),
+        props.err ? el('div', { key: 'err', className: 'xq-err' }, props.err) : null,
         el('div', { key: 'list', className: 'xq-grid' }, hot.map(function (it, i) {
           return el('div', { key: it.symbol, className: 'xq-hot-row', onClick: function () { props.onOpenDetail(it.symbol) } }, [
             el('span', { key: 'r', className: 'xq-rank' }, String(i + 1)),
@@ -1525,6 +1547,7 @@ return {
           el('button', { key: 's', className: searchMode === 'stock' ? 'xq-seg-on' : '', onClick: function () { props.onMode('stock') } }, '股票'),
           el('button', { key: 'p', className: searchMode === 'post' ? 'xq-seg-on' : '', onClick: function () { props.onMode('post') } }, '帖子')
         ]),
+        props.err ? el('div', { key: 'err', className: 'xq-err' }, props.err) : null,
         searchRes.length ? el('div', { key: 'res', className: 'xq-grid' }, [
           el('div', { key: 'h', className: 'xq-grid-hd' }, ['结果', '', '', ''].map(function (t, i) { return el('span', { key: i }, t) })),
           resKids
@@ -1569,15 +1592,18 @@ return {
         className: 'xq-news-more',
         onClick: function () { props.onLoadMore() }
       }, newsMore ? '加载中…' : (newsNoMore ? '没有更早的快讯了' : '加载更早 ↑')))
-      return news.length
+      const errBox = props.err ? el('div', { key: 'err', className: 'xq-err' }, props.err) : null
+      const listBox = news.length
         ? el('div', {
+            key: 'list',
             className: 'xq-news xq-news-tl',
             onScroll: function (e) {
               const n = e.target
               if (n.scrollTop + n.clientHeight >= n.scrollHeight - 40) props.onLoadMore()
             }
           }, kids)
-        : el('div', { className: 'xq-muted' }, '暂无快讯')
+        : el('div', { key: 'tip', className: 'xq-muted' }, props.err ? '暂无快讯，可稍后点右上「刷新」重试' : '暂无快讯')
+      return errBox ? el('div', null, [errBox, listBox]) : listBox
     }
 
     // ---------- 主面板：hook 编排 + 跨域 UI 状态（排序/搜索/tab）+ 分发渲染 ----------
@@ -1589,6 +1615,7 @@ return {
       const [searchQ, setSearchQ] = React.useState('')
       const [searchMode, setSearchMode] = React.useState('stock')
       const [searchRes, setSearchRes] = React.useState([])
+      const [searchErr, setSearchErr] = React.useState('')
       const [searching, setSearching] = React.useState(false)
       const [manualCode, setManualCode] = React.useState('')
       // 竞态防护：搜索的响应序号（快速连搜只认最后一次）
@@ -1599,7 +1626,8 @@ return {
       // ---- 数据域 hooks（顺序即 effect 执行顺序，不可条件调用）----
       const { quotes, flashDir, indices, marketOpen, refreshMarket, addWatch, removeWatch } = useWatchlistData({ setErr: setErr })
       const { login, loginOpen, setLoginOpen, cookieInput, setCookieInput, loginBusy, loginMsg, setLoginMsg, doLogin, doLogout, doPull } = useLogin({ onSynced: refreshMarket })
-      const { hot, hotMarket, pickHotMarket, news, newsMore, newsNoMore, refreshContent, loadMoreNews } = useHotNewsData({ setErr: setErr })
+      // 热榜/快讯各自持有局部错误，不再写入全局 err（详见 useHotNewsData 注释）
+      const { hot, hotErr, hotMarket, pickHotMarket, news, newsMore, newsNoMore, newsErr, refreshContent, loadMoreNews } = useHotNewsData({})
       const { view, detail, klinePeriod, setKlinePeriod, chartMode, setChartMode, openDetail, closeDetail, fetchEarlierKline } = useDetailData({ setErr: setErr })
 
       // 初始加载：行情 → 内容（热榜/快讯）；登录态在 useLogin 内并行探测
@@ -1650,12 +1678,14 @@ return {
       function switchSearchMode(m) {
         setSearchMode(m)
         setSearchRes([])
+        setSearchErr('')
       }
 
       function doSearch() {
         const q = searchQ.trim()
         if (!q) return
         setSearching(true)
+        setSearchErr('')
         const my = ++searchSeq.current
         const p = searchMode === 'stock'
           ? call('search', { q: q, count: 8 })
@@ -1663,9 +1693,10 @@ return {
         p.then(function (data) {
           if (searchSeq.current !== my) return   // 快速连搜：只认最后一次
           setSearchRes((data && data.list) || [])
+          setSearchErr('')
         }).catch(function (e) {
           if (searchSeq.current !== my) return
-          setErr(String((e && e.message) || e))
+          setSearchErr(String((e && e.message) || e))   // 搜索接口(www.xueqiu.com)的风控/错误只留在搜索 tab
           setSearchRes([])
         }).then(function () { if (searchSeq.current === my) setSearching(false) })
       }
@@ -1725,16 +1756,16 @@ return {
           onOpenDetail: openDetail, onRemoveWatch: removeWatch
         })
       } else if (tab === 'hot') {
-        content = el(HotTab, { hot: hot, hotMarket: hotMarket, onPickMarket: pickHotMarket, onOpenDetail: openDetail })
+        content = el(HotTab, { hot: hot, err: hotErr, hotMarket: hotMarket, onPickMarket: pickHotMarket, onOpenDetail: openDetail })
       } else if (tab === 'search') {
         content = el(SearchTab, {
           searchQ: searchQ, onQ: setSearchQ,
           searchMode: searchMode, onMode: switchSearchMode,
-          searchRes: searchRes, searching: searching, onSearch: doSearch,
+          searchRes: searchRes, searching: searching, err: searchErr, onSearch: doSearch,
           onOpenDetail: openDetail, onAddWatch: addWatch
         })
       } else {
-        content = el(NewsTab, { news: news, newsMore: newsMore, newsNoMore: newsNoMore, onLoadMore: loadMoreNews })
+        content = el(NewsTab, { news: news, newsMore: newsMore, newsNoMore: newsNoMore, err: newsErr, onLoadMore: loadMoreNews })
       }
 
       // key 变化触发 xq-fade-in 重放：tab/详情切换有轻微淡入
@@ -1854,13 +1885,15 @@ return {
       ])
     }
 
-    // ---------- 迷你悬浮徽章（shell.overlay）：可拖动、右下角手柄调宽度 ----------
-    // 形态 C：默认区域模式（320px 宽，前 12 只自选静态平铺换行）；⤡ 手柄可调宽 120–480px，双击复位 320。
-    // 悬停弹层已砍掉：速览靠拉宽徽章，完整功能点徽章开面板。
+    // ---------- 迷你悬浮徽章（shell.overlay）：状态栏 + 点击展开下拉菜单 ----------
+    // 默认只显示状态栏（雪球 mini ● 盘中）；点击状态栏展开/收起下拉菜单，菜单内有指数速览、
+    // 自选前 12 只与「打开完整行情面板」入口。⤡ 手柄仅在展开时显示，可调宽 120–480px，双击复位 320。
+    // 拖动状态栏可调整位置（点击与拖动按位移阈值区分）。
     function MiniBadge() {
       const [idx, setIdx] = React.useState([])
       const [top, setTop] = React.useState([])
       const [mOpen, setMOpen] = React.useState(true)
+      const [menuOpen, setMenuOpen] = React.useState(false)
       const [, force] = React.useState(0)
 
       React.useEffect(function () {
@@ -1927,6 +1960,18 @@ return {
           try { if (ro) ro.disconnect() } catch (e) { /* ignore */ }
         }
       }, [])
+      // 菜单展开时，点击徽章外部自动收起
+      React.useEffect(function () {
+        if (!menuOpen) return function () {}
+        function onDocDown(e) {
+          const node = badgeRef.current
+          if (node && e.target && !node.contains(e.target)) setMenuOpen(false)
+        }
+        try { document.addEventListener('pointerdown', onDocDown, true) } catch (e) { return function () {} }
+        return function () {
+          try { document.removeEventListener('pointerdown', onDocDown, true) } catch (e) { /* ignore */ }
+        }
+      }, [menuOpen])
 
       function onDown(e) {
         if (e.pointerType === 'mouse' && e.button !== 0) return
@@ -1940,8 +1985,10 @@ return {
         if (Math.abs(dx) + Math.abs(dy) > 4) badgeMoved = true
         if (!badgeMoved) return
         const vp = viewport()
-        const w = e.currentTarget.offsetWidth || 160
-        const h = e.currentTarget.offsetHeight || 30
+        // 拖动事件绑定在状态栏上；移动与落位作用于整个徽章根节点
+        const node = badgeRef.current || e.currentTarget
+        const w = node.offsetWidth || 160
+        const h = node.offsetHeight || 30
         let x = e.clientX - w / 2
         let y = e.clientY - h / 2
         x = Math.min(Math.max(4, x), (vp ? vp.w : 1200) - w - 4)
@@ -1949,10 +1996,10 @@ return {
         badgeDrag.x = x + w / 2
         badgeDrag.y = y + h / 2
         badgeDrag.pos = { x: x, y: y }
-        e.currentTarget.style.left = x + 'px'
-        e.currentTarget.style.top = y + 'px'
-        e.currentTarget.style.right = 'auto'
-        e.currentTarget.style.bottom = 'auto'
+        node.style.left = x + 'px'
+        node.style.top = y + 'px'
+        node.style.right = 'auto'
+        node.style.bottom = 'auto'
       }
       function onUp(e) {
         const moved = badgeMoved
@@ -1960,7 +2007,8 @@ return {
         badgeDrag = null
         badgeMoved = false
         try { if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId) } catch (err) { /* ignore */ }
-        if (!moved) { ui.set({ open: !ui.open }); return }
+        // 未发生拖动 → 点击状态栏：开合下拉菜单（不直接打开完整面板）
+        if (!moved) { setMenuOpen(function (v) { return !v }); return }
         if (pos) {
           ui.set({ badgePos: pos })   // 松手一次性提交
           saveUi()   // 落盘（debounce）——徽章交互常态发生在面板关闭时，DockPanel 未挂载、无订阅者代为落盘
@@ -1998,10 +2046,9 @@ return {
       }
 
 
-      // 默认区域模式：自选静态平铺（badgeW 未设置时用默认宽 320px；双击手柄回到 320 而非单行）
-      const wide = true
+      // 展开后的下拉菜单宽度：badgeW 未设置时用默认宽 320px；双击手柄回到 320
       const effW = (ui.badgeW !== null && ui.badgeW !== undefined) ? ui.badgeW : 320
-      // 区域模式：前 12 只全部平铺（换行）；单行模式：轮动页（页码指示）
+      // 菜单内自选行：前 12 只全部平铺（换行）
       function wItem(q) {
         return el('span', { key: 'w-' + q.symbol, className: 'xq-witem', title: (q.name || q.symbol) + ' ' + fmt(q.current) + (q.percent !== undefined ? '  ' + fmtPct(q.percent) : '') }, [
           el('span', { key: 'n', className: 'xq-badge-hint' }, (q.name || q.symbol) + ' '),
@@ -2011,7 +2058,7 @@ return {
       // 指数区：4 指数两列（上证 深证 创业 科创50），有自选时作为区域头部，无自选时即主体
       function idxRow(q) {
         return el('span', { key: 'ix-' + q.symbol, className: 'xq-idxrow', title: (q.name || q.symbol) + ' ' + fmt(q.current) }, [
-          el('span', { key: 'n', className: 'xq-badge-hint' }, (q.name || q.symbol)),
+          el('span', { key: 'n', className: 'xq-badge-hint' }, shortIndexName(q.symbol, q.name)),
           el('span', { key: 'p', className: 'xq-badge-val ' + colorOf(q.percent) }, fmtPct(q.percent))
         ])
       }
@@ -2022,34 +2069,49 @@ return {
       let style = ui.badgePos
         ? { left: ui.badgePos.x, top: ui.badgePos.y, right: 'auto', bottom: 'auto' }
         : null
-      if (wide) {
+      if (menuOpen) {
         if (!style) { style = {} }
         style.maxWidth = effW + 'px'
         style.width = effW + 'px'
       }
+      const menuEl = menuOpen
+        ? el('div', { key: 'menu', className: 'xq-badge-menu' }, [
+            idxEls,
+            bodyEls,
+            el('button', {
+              key: 'open', type: 'button', className: 'xq-badge-open-btn', title: '打开输入框上方的完整行情面板',
+              onClick: function () { setMenuOpen(false); ui.set({ open: true }) }
+            }, '打开完整行情面板 ↗')
+          ])
+        : null
+      function toggleMenu() { setMenuOpen(function (v) { return !v }) }
 
       const badgeEl = el('div', {
         ref: badgeRef,
         className: 'xq-badge',
         style: style,
-        title: '点击开合行情面板 · 拖动调整位置 · 右下角 ⤡ 调宽度（双击复位）',
-        onPointerDown: onDown, onPointerMove: onMove, onPointerUp: onUp,
-        // 触屏被系统手势抢占时只清理复位：误走 onUp 的 !moved 分支会 toggle 面板开合
-        onPointerCancel: function () { badgeDrag = null; badgeMoved = false }
+        title: menuOpen
+          ? '拖动状态栏调整位置 · 点击状态栏收起 · 右下角 ⤡ 调宽度（双击复位）'
+          : '点击展开行情速览 · 拖动状态栏调整位置'
       }, [
-        el('div', { key: 'hd', className: 'xq-badge-hd' }, [
+        el('div', {
+          key: 'hd', className: 'xq-badge-hd', role: 'button', tabIndex: 0, 'aria-expanded': menuOpen,
+          onPointerDown: onDown, onPointerMove: onMove, onPointerUp: onUp,
+          // 触屏被系统手势抢占时只清理复位：误走 onUp 的 !moved 分支会 toggle 菜单
+          onPointerCancel: function () { badgeDrag = null; badgeMoved = false },
+          onKeyDown: function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleMenu() } }
+        }, [
           el('span', { key: 'logo' }, [el('b', { key: 'b' }, '雪球'), 'mini']),
           el('span', { key: 'st', className: 'xq-status' + (aSession() === '盘中' ? ' xq-live' : ''), title: sessionsText() }, (function () { var s = aSession(); return s === '盘中' ? '● 盘中' : (s || (mOpen ? '● 盘中' : '休市')) })()),
           el('span', { key: 'sp', className: 'xq-spacer' }),
-          el('span', { key: 'ct', className: 'xq-caret' }, ui.open ? '▾' : '▴')
+          el('span', { key: 'ct', className: 'xq-caret' }, menuOpen ? '▴' : '▾')
         ]),
-        idxEls,
-        bodyEls,
-        el('span', {
+        menuEl,
+        menuOpen ? el('span', {
           key: 'grip', className: 'xq-badge-grip', title: '拖动调宽度 · 双击复位',
           onPointerDown: onGripDown, onPointerMove: onGripMove, onPointerUp: onGripUp, onPointerCancel: onGripUp,
           onDoubleClick: onGripDblClick
-        }, '⤡')
+        }, '⤡') : null
       ])
       return el('div', { style: { display: 'contents' } }, [badgeEl])
     }
@@ -2064,9 +2126,8 @@ return {
       if (!indices.length) return null
       const kids = indices.map(function (q) {
         return el('span', { key: q.symbol, className: 'xq-tick' }, [
-          el('span', { key: 'n', className: 'xq-tick-name' }, q.name),
-          el('span', { key: 'c', className: 'xq-tick-cur ' + colorOf(q.percent) }, fmt(q.current)),
-          el('span', { key: 'p', className: colorOf(q.percent) }, fmtPct(q.percent))
+          el('span', { key: 'n', className: 'xq-tick-name' }, shortIndexName(q.symbol, q.name)),
+          el('span', { key: 'p', className: 'xq-tick-pct ' + colorOf(q.percent) }, fmtPct(q.percent))
         ])
       })
       return el('div', { className: 'xq-ticker', onClick: function () { ui.set({ open: true }) } }, kids)

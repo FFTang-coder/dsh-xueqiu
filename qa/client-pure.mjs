@@ -17,10 +17,10 @@ const END = '// ---- qa-extract-end: pure-helpers ----'
 const b = src.indexOf(BEGIN), e = src.indexOf(END)
 ok(b > 0 && e > b, 'pure-helpers 标记区存在')
 const region = src.slice(b + BEGIN.length, e)
-const NAMES = 'pad2,fmt,fmtPct,fmtBig,fmtVol,fmtTime,fmtDay,colorOf,upColor,viewport,pageHidden,sessionState,aSession,hkSession,usSession,sessionsText,sessionOpenFor,klcNormRows,klcPrecision,makeIndexPoll,makeUiStore'.split(',')
+const NAMES = 'pad2,fmt,fmtPct,shortIndexName,fmtBig,fmtVol,fmtTime,fmtDay,colorOf,upColor,viewport,pageHidden,sessionState,aSession,hkSession,usSession,sessionsText,sessionOpenFor,klcNormRows,klcPrecision,makeIndexPoll,makeUiStore'.split(',')
 let api
 try { api = new Function(region + '\nreturn {' + NAMES.join(',') + '}')() } catch (err) { ok(false, '标记区可求值', err); process.exit(1) }
-ok(NAMES.every((n) => typeof api[n] === 'function'), '标记区导出全部 21 个函数')
+ok(NAMES.every((n) => typeof api[n] === 'function'), '标记区导出全部 ' + NAMES.length + ' 个函数')
 
 console.log('== 格式化 ==')
 ok(api.pad2(3) === '03' && api.pad2(12) === '12' && api.pad2(0) === '00', 'pad2 补零')
@@ -29,6 +29,8 @@ ok(api.fmt('abc') === '--' && api.fmt(NaN) === '--', 'fmt 非数值 → --')
 ok(api.fmt(1234.5678) === '1234.57' && api.fmt(1234.5678, 3) === '1234.568' && api.fmt(5, 0) === '5', 'fmt 精度（默认2/指定3/0）')
 ok(api.fmtPct(1.234) === '+1.23%' && api.fmtPct(-0.5) === '-0.50%' && api.fmtPct(0) === '+0.00%', 'fmtPct 符号与精度')
 ok(api.fmtPct(null) === '--', 'fmtPct 空值')
+ok(api.shortIndexName('SH000001', '上证指数') === '上证' && api.shortIndexName('SZ399001', '深证成指') === '深证' && api.shortIndexName('SZ399006', '创业板指') === '创业' && api.shortIndexName('SH000688', '科创50') === '科创50', 'shortIndexName 四大指数简称')
+ok(api.shortIndexName('HKHSI', '恒生指数') === '恒生指数' && api.shortIndexName('UNKNOWN') === 'UNKNOWN', 'shortIndexName 未收录回退名称/代码')
 ok(api.fmtBig(1.5e8) === '1.50亿' && api.fmtBig(-12345) === '-1.23万' && api.fmtBig(999) === '999', 'fmtBig 亿/万/原值（负数走绝对值档位）')
 ok(api.fmtVol(1000000, 'SH600519') === '1.00万手', 'fmtVol A股 ÷100 转手')
 ok(api.fmtVol(1000000, '00700') === '100.00万股' && api.fmtVol(1000000, 'AAPL') === '100.00万股', 'fmtVol 港美股按股')
